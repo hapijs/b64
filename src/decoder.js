@@ -15,6 +15,13 @@ const decodeChars = [
 ];
 
 export function decode(buffer) {
+    return decodeGroups(buffer, {});
+}
+
+// This function writes to state the position and the output length of the last complete group.
+// If the padding stops the decoding, it sets state.ended.
+
+function decodeGroups(buffer, state) {
     const len = buffer.length;
     const allocated = Math.ceil(len / 4) * 3;
     const result = Buffer.alloc(allocated);
@@ -24,6 +31,8 @@ export function decode(buffer) {
     let c3;
     let c4;
     let j = 0;
+    let groupEnd = 0;
+    let groupLength = 0;
 
     for (let i = 0; i < len;) {
         do {
@@ -47,6 +56,7 @@ export function decode(buffer) {
         do {
             c3 = buffer[i++] & 0xff;
             if (c3 === 61 /* = */) {
+                state.ended = true;
                 return result.slice(0, j);
             }
 
@@ -62,6 +72,7 @@ export function decode(buffer) {
         do {
             c4 = buffer[i++] & 0xff;
             if (c4 === 61 /* = */) {
+                state.ended = true;
                 return result.slice(0, j);
             }
 
@@ -70,9 +81,13 @@ export function decode(buffer) {
 
         if (c4 !== -1) {
             result[j++] = ((c3 & 0x03) << 6) | c4;
+            groupEnd = i;
+            groupLength = j;
         }
     }
 
+    state.groupEnd = groupEnd;
+    state.groupLength = groupLength;
     return j === allocated ? result : result.slice(0, j);
 }
 
@@ -80,19 +95,41 @@ export class Decoder extends Stream.Transform {
     constructor() {
         super();
         this._reminder = null;
+        this._ended = false;
     }
 
     _transform(chunk, encoding, callback) {
-        let part = this._reminder ? Buffer.concat([this._reminder, chunk]) : chunk;
-        const remaining = part.length % 4;
-        if (remaining) {
-            this._reminder = part.slice(part.length - remaining);
-            part = part.slice(0, part.length - remaining);
-        } else {
-            this._reminder = null;
+        if (this._ended) {
+            return callback();
         }
 
-        this.push(decode(part));
+        const part = this._reminder ? Buffer.concat([this._reminder, chunk]) : chunk;
+        const state = {};
+        const decoded = decodeGroups(part, state);
+
+        // The padding stopped the decoding.
+        // Discard the remaining input, because decode() also stops at the padding.
+
+        if (state.ended) {
+            this._ended = true;
+            this._reminder = null;
+            this.push(decoded);
+            return callback();
+        }
+
+        // Push only the complete groups.
+        // Keep the Base64 characters of the incomplete group for the next chunk.
+        // Do not keep the skipped characters, because they make the remainder larger with each chunk.
+
+        const kept = [];
+        for (let i = state.groupEnd; i < part.length; ++i) {
+            if (decodeChars[part[i]] !== -1) {
+                kept.push(part[i]);
+            }
+        }
+
+        this._reminder = kept.length ? Buffer.from(kept) : null;
+        this.push(state.groupLength === decoded.length ? decoded : decoded.subarray(0, state.groupLength));
         return callback();
     }
 
