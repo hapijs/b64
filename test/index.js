@@ -116,6 +116,76 @@ describe('Decoder', () => {
         const payload = await Wreck.read(source);
         expect(payload.toString()).to.equal(value.toString());
     });
+
+    it('ignores line breaks when splitting groups across chunks', async () => {
+
+        const encoded = Buffer.from('MDEy\r\nMzQ1\r\nNjc4\r\nOQ==');
+
+        for (let i = 1; i <= encoded.length; ++i) {
+            const payload = await internals.decodeChunked(encoded, i);
+            expect(payload.toString(), `chunks of ${i}`).to.equal('0123456789');
+        }
+    });
+
+    it('decodes a wrapped payload the same way whatever the chunking', async () => {
+
+        const value = Buffer.alloc(10000);
+        for (let i = 0; i < value.length; ++i) {
+            value[i] = (i * 31 + 7) & 0xff;
+        }
+
+        const encoded = Buffer.from(value.toString('base64').match(/.{1,76}/g).join('\r\n'));
+
+        for (const size of [1, 536, 1400, 4096, 65536]) {
+            const payload = await internals.decodeChunked(encoded, size);
+            expect(payload.equals(value), `chunks of ${size}`).to.be.true();
+        }
+    });
+
+    it('stops at the padding whatever the chunking', async () => {
+
+        for (let i = 1; i <= 8; ++i) {
+            const payload = await internals.decodeChunked(Buffer.from('QUI=QkJD'), i);
+            expect(payload.toString(), `chunks of ${i}`).to.equal('AB');
+        }
+
+        const encoded = Buffer.from('QUJD\nQQ==QkJD');
+
+        for (let i = 1; i <= encoded.length; ++i) {
+            const payload = await internals.decodeChunked(encoded, i);
+            expect(payload.toString(), `chunks of ${i}`).to.equal('ABCA');
+        }
+    });
+
+    it('only keeps the partial group between chunks', () => {
+
+        const decoder = new B64.Decoder();
+        decoder.write(Buffer.from('QUJDQ'));
+        for (let i = 0; i < 100; ++i) {
+            decoder.write(Buffer.from('\r\n  =$'));
+        }
+
+        decoder.write(Buffer.from('k\r\n  $'));
+        expect(decoder._reminder.toString()).to.equal('Qk');
+    });
+
+    it('matches decode() for any input and chunking', async () => {
+
+        const alphabet = Buffer.from('ABCDQkJz019+/=\r\n \t$\x80\xff');
+
+        for (let i = 0; i < 200; ++i) {
+            const encoded = Buffer.alloc(1 + Crypto.randomInt(40));
+            for (let j = 0; j < encoded.length; ++j) {
+                encoded[j] = alphabet[Crypto.randomInt(alphabet.length)];
+            }
+
+            const expected = B64.decode(encoded);
+            for (let j = 1; j <= encoded.length; ++j) {
+                const payload = await internals.decodeChunked(encoded, j);
+                expect(payload, `${JSON.stringify(encoded.toString('latin1'))} in chunks of ${j}`).to.equal(expected);
+            }
+        }
+    });
 });
 
 describe('Base64Url', () => {
@@ -217,6 +287,17 @@ internals.Payload.prototype._read = function (size) {
     else {
         this.push(null);
     }
+};
+
+
+internals.decodeChunked = function (encoded, size) {
+
+    const chunks = [];
+    for (let i = 0; i < encoded.length; i += size) {
+        chunks.push(encoded.subarray(i, i + size));
+    }
+
+    return Wreck.read(new internals.Payload(chunks).pipe(new B64.Decoder()));
 };
 
 
