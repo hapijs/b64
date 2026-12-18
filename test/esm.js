@@ -26,7 +26,8 @@ describe('import()', () => {
             'base64urlEncode',
             'decode',
             'default',
-            'encode'
+            'encode',
+            ...(process.version.match(/^v(\d+)/)[1] >= 23 ? ['module.exports'] : [])
         ]);
     });
 });
